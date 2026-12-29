@@ -1,0 +1,11 @@
+# Ignore build artifacts and temporary outputs
+bin/
+obj/
+*.user
+*.suo
+*.cache
+*.bak
+*.log
+.vs/
+.vscode/
+Resources/i3pack_keys.bin

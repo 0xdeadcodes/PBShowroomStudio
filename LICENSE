@@ -1,0 +1,103 @@
+PBShowroomStudio Non-Commercial Source-Available License (v1.0)
+Copyright (c) 2026 0xdeadcodes
+All rights reserved.
+
+================================================================================
+1. DEFINITIONS
+================================================================================
+"Software" means the source code, object code, compiled executables, scripts,
+documentation, UI layouts, and associated files distributed in this repository
+("PBShowroomStudio").
+
+"Author" means 0xdeadcodes and original contributors listed in this repository.
+
+"Non-Commercial Use" means personal, educational, academic, research, or hobby
+community use that is NOT intended for, directed toward, or connected with
+monetary compensation, commercial advantage, revenue generation, or business
+operations.
+
+================================================================================
+2. PERMITTED USES (GRANT OF LICENSE)
+================================================================================
+Subject to strict compliance with all terms and conditions of this License, the
+Author hereby grants you a non-exclusive, non-transferable, revocable,
+royalty-free license to:
+
+  (a) Download, inspect, study, and compile the Software for personal and
+      Non-Commercial Use.
+  (b) Run and use the Software for personal, educational, reverse-engineering
+      research, and non-commercial community modding.
+  (c) Modify the Software and create derivative works solely for Non-Commercial
+      Use, provided that any public redistribution of modified versions or forks
+      remains governed by this exact same License and clearly documents all
+      changes made.
+
+================================================================================
+3. STRICT PROHIBITIONS (NON-COMMERCIAL & INTEGRITY TERMS)
+================================================================================
+You are EXPRESSLY PROHIBITED from doing any of the following without prior
+written permission signed by the Author:
+
+  (a) NO SELLING OR RESELLING:
+      You may NOT sell, resell, auction, rent, lease, lend, or sublicense the
+      Software, compiled binaries, scripts, or any derivative work thereof.
+
+  (b) NO COMMERCIALIZATION OR MONETIZATION:
+      You may NOT use the Software (in whole or in part) for any commercial
+      purpose, including but not limited to:
+        - Selling access to the Software, repacks, or "VIP / Paid Tools" bundles.
+        - Monetizing the Software via paywalls, subscriptions, ad-gated
+          downloaders, paid Discord tiers, or donation-locked access.
+        - Using the Software as a paid service, SaaS, web service, or paid
+          commission/freelance pipeline without explicit written authorization.
+        - Bundling the Software inside any commercial or paid private-server
+          package, launcher, or distribution.
+
+  (c) NO CREDIT REMOVAL OR MISREPRESENTATION:
+      You may NOT remove, obscure, alter, or bypass any copyright notice,
+      author attribution, repository link, or this LICENSE file from the source
+      code, UI, documentation, or redistributed builds.
+
+  (d) NO UNAUTHORIZED SUBLICENSING:
+      You may NOT re-license the Software or derivative works under a more
+      permissive or commercial license (such as MIT, Apache, or proprietary
+      commercial terms).
+
+================================================================================
+4. ATTRIBUTION REQUIREMENT
+================================================================================
+Any redistribution of the Software, forks, showcases, tutorials, or derivative
+works (whether source or binary) MUST include:
+  1. A complete, unmodified copy of this LICENSE file.
+  2. Visible attribution to the Author ("PBShowroomStudio") and companion
+     tooling ("PBAnimInspect-Studio" / "PBEmote-CustomTools").
+
+================================================================================
+5. AUTOMATIC TERMINATION
+================================================================================
+Your rights under this License terminate automatically and immediately without
+notice if you breach any of its terms. Upon termination, you must immediately
+cease all use and distribution of the Software and destroy all copies in your
+possession.
+
+================================================================================
+6. THIRD-PARTY INTELLECTUAL PROPERTY DISCLAIMER
+================================================================================
+This Software is an independent community research and modding tool.
+"Point Blank" and "i3Engine" are trademarks and copyrights of Zepetto Co. and
+their respective owners. This repository does NOT contain, distribute, or host
+any copyrighted game client files, encrypted archives, 3D environment assets,
+texture packs, or proprietary executables. Users must supply their own lawfully
+obtained files.
+
+================================================================================
+7. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+================================================================================
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.
+
+IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES,
+ACCOUNT SUSPENSIONS, DATA LOSS, OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
