@@ -78,8 +78,7 @@ PBShowroomStudio/
 * **SDK:** [.NET 8.0 SDK](https://dotnet.microsoft.com/) (`net8.0-windows`)
 * **Opsional (untuk aset klien & fitur penuh):**
   * Folder klien Point Blank berisi `Gui\Showroom\Background\Showroom_*.i3s` dan `Pack\UI_Showroom_V12.i3Pack`.
-  * File `i3pack_keys.bin` (12.288 byte) di `Resources\i3pack_keys.bin` atau `D:\PointBlank Lotus\Tools\I3PackStringTool\Resources\i3pack_keys.bin` untuk dekripsi indeks `IIA2` dan ekstraksi `UI_Showroom_V12.i3Pack`.
-  * `ClientProxy` (`dinput8.dll`) dengan `[AssetRedirect]` aktif untuk menguji hasil dari folder `Custom\Gui\Showroom\` secara non-destruktif.
+  * File `i3pack_keys.bin` (12.288 byte) di `Resources\i3pack_keys.bin`.
   * Addon socket Blender aktif di `127.0.0.1:9876` untuk fitur Live Bridge.
 
 ```bash
