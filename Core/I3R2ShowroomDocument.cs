@@ -100,6 +100,19 @@ public sealed class ShowroomDrawMesh
     public uint MaterialAttrId { get; init; }
     public bool IsBlended { get; init; }
     public bool IsAdditive { get; init; }
+    public bool IsAlphaTested { get; init; }
+}
+
+public sealed class ShowroomParticlePreview
+{
+    public uint ParticleId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public Vector3 WorldPosYUp { get; init; }
+    public uint TextureId { get; init; }
+    public float Scale { get; init; } = 0.5f;
+    public float Speed { get; init; } = 1.0f;
+    public Vector4 Color { get; init; } = Vector4.One;
+    public bool IsAdditive { get; init; } = true;
 }
 
 public sealed class ShowroomValidationIssue
@@ -131,6 +144,7 @@ public sealed class I3R2ShowroomDocument
     public List<ShowroomSceneNode> SceneNodes { get; } = new();
     public Dictionary<uint, ShowroomSceneNode> NodesById { get; } = new();
     public List<ShowroomDrawMesh> DrawMeshes { get; } = new();
+    public List<ShowroomParticlePreview> ParticlePreviews { get; } = new();
 
     public int TotalVertices { get; private set; }
     public int TotalTriangles { get; private set; }
@@ -323,6 +337,7 @@ public sealed class I3R2ShowroomDocument
         SceneNodes.Clear();
         NodesById.Clear();
         DrawMeshes.Clear();
+        ParticlePreviews.Clear();
 
         TotalVertices = 0;
         TotalTriangles = 0;
@@ -421,6 +436,7 @@ public sealed class I3R2ShowroomDocument
         public uint MaterialAttrId;
         public bool IsBlended;
         public bool IsAdditive;
+        public bool IsAlphaTested;
     }
 
     private void TraverseNode(
@@ -514,6 +530,7 @@ public sealed class I3R2ShowroomDocument
                         break;
                     case "i3AlphaTestEnableAttr":
                         matEntry.AlphaTestEnableId = aid;
+                        if (attr.Payload.Length >= 1) ctx.IsAlphaTested = attr.Payload[0] != 0;
                         break;
                     case "i3LightingEnableAttr":
                         matEntry.LightingEnableId = aid;
@@ -558,7 +575,87 @@ public sealed class I3R2ShowroomDocument
 
         foreach (uint cid in node.ChildIds)
         {
-            TraverseNode(cid, node.ObjectId, depth + 1, world, ctx, visited, matByAttrSet, ref bmin, ref bmax, ref hasBounds);
+            if (NodesById.ContainsKey(cid))
+                TraverseNode(cid, node.ObjectId, depth + 1, world, ctx, visited, matByAttrSet, ref bmin, ref bmax, ref hasBounds);
+            else
+                CollectParticlePreviewFromObject(cid, world, new HashSet<uint>());
+        }
+    }
+
+    private void CollectParticlePreviewFromObject(uint oid, Matrix4x4 world, HashSet<uint> guard)
+    {
+        if (oid == 0 || !guard.Add(oid) || !ObjectsById.TryGetValue(oid, out var obj)) return;
+        byte[] b = obj.Payload;
+        switch (obj.ClassName)
+        {
+            case "i3TimeSequence":
+            {
+                int p = 1 + (b.Length > 0 ? b[0] : 0) + 16;
+                if (p + 4 <= b.Length)
+                {
+                    uint cnt = BitConverter.ToUInt32(b, p);
+                    for (int i = 0; i < cnt && p + 4 + i * 4 + 4 <= b.Length; i++)
+                        CollectParticlePreviewFromObject(BitConverter.ToUInt32(b, p + 4 + i * 4), world, guard);
+                }
+                break;
+            }
+            case "i3TimeSequenceInfo":
+                if (b.Length >= 16)
+                    CollectParticlePreviewFromObject(BitConverter.ToUInt32(b, 12), world, guard);
+                break;
+            case "i3Particle":
+            {
+                int nl = b.Length > 0 ? b[0] : 0;
+                string nm = nl > 0 && 1 + nl <= b.Length ? Encoding.ASCII.GetString(b, 1, nl) : $"Ptcl_0x{oid:X}";
+                int ptc = FindAscii(b, "PTC3", 0);
+                uint infoId = 0, texId = 0;
+                bool isAdd = true;
+                if (ptc >= 0 && ptc + 24 <= b.Length)
+                {
+                    infoId = BitConverter.ToUInt32(b, ptc + 4);
+                    texId = BitConverter.ToUInt32(b, ptc + 8);
+                    isAdd = b[ptc + 22] == 2;
+                }
+                float scale = 0.6f, speed = 2.0f;
+                Vector4 col = Vector4.One;
+                if (infoId != 0 && ObjectsById.TryGetValue(infoId, out var infoObj) && infoObj.Payload.Length >= 0x144)
+                {
+                    byte[] ib = infoObj.Payload;
+                    speed = BitConverter.ToSingle(ib, 0x80);
+                    scale = BitConverter.ToSingle(ib, 0xD0);
+                    if (!float.IsFinite(scale) || scale <= 0.01f) scale = 0.5f;
+                    if (!float.IsFinite(speed) || speed < 0f) speed = 1.0f;
+                    float ReadKfMid(int off, float defVal)
+                    {
+                        uint kid = BitConverter.ToUInt32(ib, off);
+                        if (kid != 0 && ObjectsById.TryGetValue(kid, out var ko) && ko.Payload.Length >= 16)
+                        {
+                            uint kc = BitConverter.ToUInt32(ko.Payload, 0);
+                            if (kc > 0 && 12 + kc * 4 <= ko.Payload.Length)
+                            {
+                                int mid = (int)Math.Min(kc - 1, kc / 2);
+                                float v = BitConverter.ToSingle(ko.Payload, 12 + mid * 4);
+                                return v > 1.5f ? Math.Clamp(v / 255f, 0f, 1f) : Math.Clamp(v, 0f, 1f);
+                            }
+                        }
+                        return defVal;
+                    }
+                    col = new Vector4(ReadKfMid(0x134, 1f), ReadKfMid(0x138, 1f), ReadKfMid(0x13C, 1f), 1f);
+                }
+                Vector3 wp = Vector3.Transform(Vector3.Zero, world);
+                ParticlePreviews.Add(new ShowroomParticlePreview
+                {
+                    ParticleId = oid,
+                    Name = nm,
+                    WorldPosYUp = wp,
+                    TextureId = texId,
+                    Scale = scale,
+                    Speed = speed,
+                    Color = col,
+                    IsAdditive = isAdd
+                });
+                break;
+            }
         }
     }
 
@@ -667,7 +764,8 @@ public sealed class I3R2ShowroomDocument
             EmissiveTexId = ctx.EmissiveTexId,
             MaterialAttrId = ctx.MaterialAttrId,
             IsBlended = ctx.IsBlended,
-            IsAdditive = ctx.IsAdditive
+            IsAdditive = ctx.IsAdditive,
+            IsAlphaTested = ctx.IsAlphaTested
         };
     }
 

@@ -555,6 +555,8 @@ public static class I3R2ShowroomCompiler
 
         uint sceneRootMatOid = AddObj("i3MatrixObject", BuildMatrixBytes(Matrix4x4.Identity));
         uint lightingEnableOid = AddObj("i3LightingEnableAttr", new byte[] { 1 });
+        uint lightingDisableOid = AddObj("i3LightingEnableAttr", new byte[] { 0 });
+        uint zWriteDisableOid = AddObj("i3ZWriteEnableAttr", new byte[] { 0 });
 
         var attrSetOids = new List<uint>();
         int totalVerts = 0;
@@ -566,7 +568,11 @@ public static class I3R2ShowroomCompiler
                 ? materials[part.MaterialIndex]
                 : new GlbMaterialInfo { Name = "DefaultMat" };
 
-            var attrIds = new List<uint> { lightingEnableOid };
+            bool isAdditiveMat = mat.Name.Contains("ADDITIVE", StringComparison.OrdinalIgnoreCase);
+            bool isUnlitMat = isAdditiveMat || mat.Name.Contains("UNLIT", StringComparison.OrdinalIgnoreCase) ||
+                              mat.Name.Contains("NightSky", StringComparison.OrdinalIgnoreCase) ||
+                              mat.EmissiveFactor.Length() > 0.85f;
+            var attrIds = new List<uint> { isUnlitMat ? lightingDisableOid : lightingEnableOid };
 
             // Diffuse Texture
             uint diffTexOid = (mat.BaseColorImageIdx >= 0 && imageTexOids.TryGetValue(mat.BaseColorImageIdx, out uint dto))
@@ -587,17 +593,20 @@ public static class I3R2ShowroomCompiler
             attrIds.Add(AddObj("i3MaterialAttr", BuildMaterialAttrBytes(mat)));
             attrIds.Add(AddObj("i3SpecHighlightsAttr", BuildSpecAttrBytes()));
 
-            // Alpha / Blend / Double-Sided
+            // Alpha / Blend / Depth Write / Double-Sided
             if (string.Equals(mat.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase))
             {
                 attrIds.Add(AddObj("i3AlphaTestEnableAttr", new byte[] { 1 }));
                 byte refByte = (byte)Math.Clamp((int)MathF.Round(mat.AlphaCutoff * 255f), 1, 254);
                 attrIds.Add(AddObj("i3AlphaFuncAttr", new byte[] { refByte, 0, 0, 0, 5 })); // D3DCMP_GREATER
             }
-            else if (string.Equals(mat.AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(mat.AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase) || isAdditiveMat)
             {
                 attrIds.Add(AddObj("i3BlendEnableAttr", new byte[] { 1 }));
-                attrIds.Add(AddObj("i3BlendModeAttr", new byte[] { 5, 6, 1 })); // SRCALPHA / INVSRCALPHA
+                attrIds.Add(AddObj("i3BlendModeAttr", isAdditiveMat
+                    ? new byte[] { 5, 2, 1 }   // D3DBLEND_SRCALPHA, D3DBLEND_ONE (Additive)
+                    : new byte[] { 5, 6, 1 })); // D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA
+                attrIds.Add(zWriteDisableOid);
             }
 
             if (mat.DoubleSided)

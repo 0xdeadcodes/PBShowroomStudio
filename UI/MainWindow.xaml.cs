@@ -77,18 +77,83 @@ public partial class MainWindow : Window
         _viewport.AttachInputHandlers(ViewportHost);
         _viewport.CameraChanged += msg => TxtHudCamera.Text = msg;
 
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
             RefreshLibrary();
             RefreshRigCatalog();
-            // Load Showroom_16_2026PBIC by default if present, else first entry
-            int idx = _library.FindIndex(x => x.FileName.Contains("2026PBIC", StringComparison.OrdinalIgnoreCase));
-            if (idx < 0 && _library.Count > 0) idx = 0;
-            if (idx >= 0)
+            string[] cliArgs = Environment.GetCommandLineArgs();
+            string? openPath = null;
+            string? captureDir = null;
+            for (int a = 1; a < cliArgs.Length; a++)
             {
-                LstShowrooms.SelectedIndex = idx;
+                if (cliArgs[a].Equals("--open", StringComparison.OrdinalIgnoreCase) && a + 1 < cliArgs.Length)
+                    openPath = cliArgs[++a];
+                else if (cliArgs[a].Equals("--capture-dir", StringComparison.OrdinalIgnoreCase) && a + 1 < cliArgs.Length)
+                    captureDir = cliArgs[++a];
+            }
+
+            if (!string.IsNullOrWhiteSpace(openPath) && File.Exists(openPath))
+            {
+                int idx = _library.FindIndex(x => x.FullPath.Equals(openPath, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0) LstShowrooms.SelectedIndex = idx;
+                else LoadShowroomFileAsync(openPath);
+            }
+            else
+            {
+                // Load Showroom_16_2026PBIC by default if present, else first entry
+                int idx = _library.FindIndex(x => x.FileName.Contains("2026PBIC", StringComparison.OrdinalIgnoreCase));
+                if (idx < 0 && _library.Count > 0) idx = 0;
+                if (idx >= 0) LstShowrooms.SelectedIndex = idx;
+            }
+
+            if (!string.IsNullOrWhiteSpace(captureDir))
+            {
+                // Wait for async LoadShowroomFileAsync to complete before rendering camera snapshots
+                for (int w = 0; w < 120 && (_doc == null || !IsEnabled); w++)
+                    await Task.Delay(50);
+                await Task.Delay(350);
+
+                Directory.CreateDirectory(captureDir);
+                _viewport.ShowFloorGrid = false;
+                _viewport.UpdateOverlays();
+                var presets = new (PbCameraPreset Preset, string Name)[]
+                {
+                    (PbCameraPreset.Lobby, "studio_cam_Lobby.png"),
+                    (PbCameraPreset.LobbyZoom, "studio_cam_LobbyZoom.png"),
+                    (PbCameraPreset.Shop, "studio_cam_Shop.png"),
+                    (PbCameraPreset.Clan, "studio_cam_Clan.png"),
+                };
+                foreach (var (preset, fname) in presets)
+                {
+                    _viewport.ApplyCameraPreset(preset, animate: false);
+                    _viewport.RefreshScene();
+                    await Task.Delay(360);
+                    RenderViewportToPng(Path.Combine(captureDir, fname));
+                }
+                _viewport.ApplyCameraPreset(PbCameraPreset.Lobby, animate: false);
+                _viewport.RefreshScene();
             }
         };
+    }
+
+    private void RenderViewportToPng(string outPath)
+    {
+        ViewportHost.UpdateLayout();
+        int w = Math.Max(640, (int)Math.Round(ViewportHost.ActualWidth));
+        int h = Math.Max(360, (int)Math.Round(ViewportHost.ActualHeight));
+        // Render via VisualBrush into (0,0,w,h) so Grid.Row="2" VisualOffset (68px top strip) is completely eliminated!
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            var vb = new VisualBrush(ViewportHost) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
+            dc.DrawRectangle(vb, null, new Rect(0, 0, w, h));
+        }
+        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+        using var fs = File.Create(outPath);
+        enc.Save(fs);
     }
 
     // -----------------------------------------------------------------------

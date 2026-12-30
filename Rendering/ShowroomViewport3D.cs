@@ -460,13 +460,25 @@ public sealed class ShowroomViewport3D
 
         if (_doc == null) return;
 
-        var matCache = new Dictionary<(uint texId, uint matId, bool blended, bool additive, ShowroomRenderMode mode), Material>();
+        var matCache = new Dictionary<(uint texId, uint emisId, uint matId, bool blended, bool additive, ShowroomRenderMode mode), Material>();
+        var camPos = new Vector3((float)_camera.Position.X, (float)_camera.Position.Y, (float)_camera.Position.Z);
 
-        foreach (var dm in _doc.DrawMeshes)
+        // Sort: 0 = opaque, 1 = alpha-tested, 2 = alpha-blended/additive (back-to-front) so WPF never clips behind transparent quads
+        var orderedMeshes = _doc.DrawMeshes
+            .Where(dm => IsMeshVisible(dm) && dm.Positions.Length > 0 && dm.Indices.Length >= 3)
+            .Select(dm =>
+            {
+                int bucket = dm.IsBlended || dm.IsAdditive ? 2 : (dm.IsAlphaTested ? 1 : 0);
+                Vector3 ctr = Vector3.Transform(dm.Positions[0], dm.WorldMatrix);
+                float distSq = Vector3.DistanceSquared(ctr, camPos);
+                return (dm, bucket, distSq);
+            })
+            .OrderBy(x => x.bucket)
+            .ThenByDescending(x => x.bucket == 2 ? x.distSq : 0f)
+            .ToList();
+
+        foreach (var (dm, _, _) in orderedMeshes)
         {
-            if (!IsMeshVisible(dm)) continue;
-            if (dm.Positions.Length == 0 || dm.Indices.Length < 3) continue;
-
             var mesh = new MeshGeometry3D();
             var world = dm.WorldMatrix;
             for (int i = 0; i < dm.Positions.Length; i++)
@@ -488,7 +500,7 @@ public sealed class ShowroomViewport3D
                 mesh.TriangleIndices.Add(dm.Indices[i]);
             mesh.Freeze();
 
-            var key = (dm.DiffuseTexId, dm.MaterialAttrId, dm.IsBlended, dm.IsAdditive, _renderMode);
+            var key = (dm.DiffuseTexId, dm.EmissiveTexId, dm.MaterialAttrId, dm.IsBlended, dm.IsAdditive, _renderMode);
             if (!matCache.TryGetValue(key, out var mat))
             {
                 mat = BuildMaterial(dm);
@@ -502,6 +514,266 @@ public sealed class ShowroomViewport3D
             };
             _sceneGroup.Children.Add(model);
         }
+
+        // Render native i3Particle emitters (fireworks, fireplace flames, smoke, snowfall sparkles)
+        // as clean radial-alpha camera-facing billboards sorted back-to-front with ZERO black boxes!
+        if (_renderMode != ShowroomRenderMode.ShadedClay && _doc.ParticlePreviews.Count > 0)
+        {
+            RenderParticlePreviews(camPos);
+        }
+    }
+
+    private void RenderParticlePreviews(Vector3 camPos)
+    {
+        if (_doc == null) return;
+        var camLook = new Vector3((float)_camera.LookDirection.X, (float)_camera.LookDirection.Y, (float)_camera.LookDirection.Z);
+        if (camLook.LengthSquared() < 1e-6f) camLook = new Vector3(0, 0, -1);
+        camLook = Vector3.Normalize(camLook);
+        Vector3 right = Vector3.Normalize(Vector3.Cross(camLook, Vector3.UnitY));
+        Vector3 up = Vector3.Normalize(Vector3.Cross(right, camLook));
+
+        var orderedPtcls = _doc.ParticlePreviews
+            .OrderByDescending(p => Vector3.DistanceSquared(p.WorldPosYUp, camPos))
+            .ToList();
+
+        foreach (var pt in orderedPtcls)
+        {
+            bool isFw = pt.Name.Contains("FW_", StringComparison.OrdinalIgnoreCase) || pt.Name.Contains("Firework", StringComparison.OrdinalIgnoreCase);
+            bool isEmber = pt.Name.Contains("Ember", StringComparison.OrdinalIgnoreCase);
+            bool isFireplaceFlame = pt.Name.Contains("Fireplace", StringComparison.OrdinalIgnoreCase) && !isEmber;
+            bool isSmallFlame = !isFireplaceFlame && (pt.Name.Contains("Flame", StringComparison.OrdinalIgnoreCase) || pt.Name.Contains("Candle", StringComparison.OrdinalIgnoreCase) || pt.Name.Contains("Lantern", StringComparison.OrdinalIgnoreCase));
+            bool isSmoke = pt.Name.Contains("Smoke", StringComparison.OrdinalIgnoreCase);
+            bool isSparkle = pt.Name.Contains("2027", StringComparison.OrdinalIgnoreCase) || pt.Name.Contains("Sparkle", StringComparison.OrdinalIgnoreCase);
+            bool isSnow = !isFw && !isEmber && !isFireplaceFlame && !isSmallFlame && !isSmoke && !isSparkle;
+
+            if (isFw)
+            {
+                // Crisp colored multi-ray starburst trails (zero big white blobs!)
+                var bmp = CreateAdditiveBurstBitmap(pt.Color, rays: 34, seed: (int)(pt.ParticleId * 37));
+                float radius = Math.Clamp(pt.Speed * 0.68f + pt.Scale * 2.1f, 1.8f, 3.6f);
+                AddBillboard(_sceneGroup, pt.WorldPosYUp, right, up, radius, bmp, opacity: 0.92);
+            }
+            else if (isFireplaceFlame)
+            {
+                // Multi-tongue organic flickering orange-yellow flame (non-boxy, clearly visible from Lobby & Shop!)
+                var bmp = CreateOrganicFlameBitmap(pt.Color, seed: (int)(pt.ParticleId * 19));
+                float baseR = Math.Clamp(pt.Scale * 1.65f, 0.28f, 0.72f);
+                AddBillboard(_sceneGroup, pt.WorldPosYUp + new Vector3(0f, baseR * 0.38f, 0f), right, up, baseR, bmp, opacity: 0.94);
+                AddBillboard(_sceneGroup, pt.WorldPosYUp + right * (baseR * 0.38f) + new Vector3(0f, baseR * 0.24f, 0f), right, up, baseR * 0.76f, bmp, opacity: 0.82);
+                AddBillboard(_sceneGroup, pt.WorldPosYUp - right * (baseR * 0.36f) + new Vector3(0f, baseR * 0.22f, 0f), right, up, baseR * 0.72f, bmp, opacity: 0.80);
+                AddBillboard(_sceneGroup, pt.WorldPosYUp + new Vector3(0f, baseR * 0.62f, 0f), right, up, baseR * 0.54f, bmp, opacity: 0.72);
+            }
+            else if (isEmber)
+            {
+                var bmp = CreateSoftGlowBitmap(pt.Color, coreWhite: false);
+                var rng = new Random((int)pt.ParticleId + 77);
+                for (int s = 0; s < 10; s++)
+                {
+                    Vector3 sp = pt.WorldPosYUp + new Vector3((float)(rng.NextDouble() - 0.5) * 0.72f, (float)rng.NextDouble() * 0.85f, (float)(rng.NextDouble() - 0.5) * 0.45f);
+                    AddBillboard(_sceneGroup, sp, right, up, 0.026f + (float)rng.NextDouble() * 0.022f, bmp, opacity: 0.88);
+                }
+            }
+            else if (isSmallFlame)
+            {
+                var bmp = CreateSoftGlowBitmap(pt.Color, coreWhite: false);
+                float r = Math.Clamp(pt.Scale * 1.2f, 0.08f, 0.24f);
+                AddBillboard(_sceneGroup, pt.WorldPosYUp, right, up, r, bmp, opacity: 0.72);
+            }
+            else if (isSmoke)
+            {
+                var bmp = CreateSoftGlowBitmap(new Vector4(0.62f, 0.68f, 0.80f, 1f), coreWhite: false);
+                for (int s = 0; s < 3; s++)
+                {
+                    Vector3 sp = pt.WorldPosYUp + new Vector3(MathF.Sin(s * 1.4f) * 0.18f, s * 0.55f, MathF.Cos(s * 1.4f) * 0.14f);
+                    AddBillboard(_sceneGroup, sp, right, up, 0.20f + s * 0.10f, bmp, opacity: 0.14 - s * 0.03);
+                }
+            }
+            else if (isSparkle)
+            {
+                // Subtle delicate golden pinpoint glints around 2027 (zero confetti stars!)
+                var bmp = CreateSoftGlowBitmap(new Vector4(1.0f, 0.82f, 0.28f, 1f), coreWhite: false);
+                var rng = new Random((int)pt.ParticleId);
+                for (int s = 0; s < 6; s++)
+                {
+                    Vector3 sp = pt.WorldPosYUp + new Vector3((float)(rng.NextDouble() - 0.5) * 5.4f, (float)(rng.NextDouble() - 0.5) * 1.8f, (float)(rng.NextDouble() - 0.5) * 1.0f);
+                    AddBillboard(_sceneGroup, sp, right, up, 0.034f + (float)rng.NextDouble() * 0.026f, bmp, opacity: 0.48);
+                }
+            }
+            else if (isSnow && pt.ParticleId % 3 == 0)
+            {
+                // Soft translucent miniature snow flakes (-40% size vs v3.2, low opacity, ZERO big star blobs!)
+                var bmp = CreateSoftGlowBitmap(new Vector4(0.84f, 0.91f, 1.0f, 1f), coreWhite: false);
+                var rng = new Random((int)pt.ParticleId + 2027);
+                float szMul = Math.Clamp(pt.Scale * 4.5f, 0.24f, 0.48f);
+                for (int s = 0; s < 8; s++)
+                {
+                    Vector3 sp = new((float)(rng.NextDouble() * 26.0 - 7.0), (float)(rng.NextDouble() * 8.5 + 0.6), (float)(rng.NextDouble() * -26.0 + 3.0));
+                    AddBillboard(_sceneGroup, sp, right, up, (0.007f + (float)rng.NextDouble() * 0.006f) * szMul, bmp, opacity: 0.22);
+                }
+            }
+        }
+    }
+
+    private static void AddBillboard(Model3DGroup g, Vector3 center, Vector3 right, Vector3 up, float halfSize, BitmapSource bmp, double opacity)
+    {
+        Vector3 p0 = center - right * halfSize - up * halfSize;
+        Vector3 p1 = center + right * halfSize - up * halfSize;
+        Vector3 p2 = center + right * halfSize + up * halfSize;
+        Vector3 p3 = center - right * halfSize + up * halfSize;
+        var mesh = new MeshGeometry3D();
+        mesh.Positions.Add(new Point3D(p0.X, p0.Y, p0.Z));
+        mesh.Positions.Add(new Point3D(p1.X, p1.Y, p1.Z));
+        mesh.Positions.Add(new Point3D(p2.X, p2.Y, p2.Z));
+        mesh.Positions.Add(new Point3D(p3.X, p3.Y, p3.Z));
+        mesh.TextureCoordinates.Add(new Point(0, 1));
+        mesh.TextureCoordinates.Add(new Point(1, 1));
+        mesh.TextureCoordinates.Add(new Point(1, 0));
+        mesh.TextureCoordinates.Add(new Point(0, 0));
+        mesh.TriangleIndices.Add(0); mesh.TriangleIndices.Add(1); mesh.TriangleIndices.Add(2);
+        mesh.TriangleIndices.Add(0); mesh.TriangleIndices.Add(2); mesh.TriangleIndices.Add(3);
+        mesh.Freeze();
+
+        var brush = new ImageBrush(bmp) { Opacity = opacity, Stretch = Stretch.Fill };
+        brush.Freeze();
+        var mat = new EmissiveMaterial(brush);
+        mat.Freeze();
+        g.Children.Add(new GeometryModel3D(mesh, mat) { BackMaterial = mat });
+    }
+
+    private static BitmapSource CreateSoftGlowBitmap(Vector4 col, bool coreWhite)
+    {
+        const int sz = 64;
+        byte[] px = new byte[sz * sz * 4];
+        float half = sz * 0.5f;
+        for (int y = 0; y < sz; y++)
+        {
+            for (int x = 0; x < sz; x++)
+            {
+                float dx = (x - half + 0.5f) / half;
+                float dy = (y - half + 0.5f) / half;
+                float r = MathF.Sqrt(dx * dx + dy * dy);
+                float a = MathF.Max(0f, 1f - r);
+                a = a * a * a;
+                float wh = coreWhite ? MathF.Pow(MathF.Max(0f, 1f - r * 1.9f), 2f) : 0f;
+                float cr = Math.Clamp(col.X + wh * (1f - col.X), 0f, 1f);
+                float cg = Math.Clamp(col.Y + wh * (1f - col.Y), 0f, 1f);
+                float cb = Math.Clamp(col.Z + wh * (1f - col.Z), 0f, 1f);
+                int o = (y * sz + x) * 4;
+                // Premultiplied Pbgra32 for clean zero-black-box WPF alpha
+                px[o + 0] = (byte)(cb * a * 255f);
+                px[o + 1] = (byte)(cg * a * 255f);
+                px[o + 2] = (byte)(cr * a * 255f);
+                px[o + 3] = (byte)(a * 255f);
+            }
+        }
+        var bmp = BitmapSource.Create(sz, sz, 96, 96, PixelFormats.Pbgra32, null, px, sz * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    private static BitmapSource CreateAdditiveBurstBitmap(Vector4 col, int rays, int seed)
+    {
+        const int sz = 128;
+        float[] accR = new float[sz * sz];
+        float[] accG = new float[sz * sz];
+        float[] accB = new float[sz * sz];
+        var rng = new Random(seed);
+        float cx = sz * 0.5f, cy = sz * 0.5f;
+
+        void Splat(float px, float py, float rad, float r, float g, float b, float strength)
+        {
+            int x0 = Math.Max(0, (int)(px - rad - 1)), x1 = Math.Min(sz - 1, (int)(px + rad + 1));
+            int y0 = Math.Max(0, (int)(py - rad - 1)), y1 = Math.Min(sz - 1, (int)(py + rad + 1));
+            for (int y = y0; y <= y1; y++)
+            {
+                for (int x = x0; x <= x1; x++)
+                {
+                    float d = MathF.Sqrt((x - px) * (x - px) + (y - py) * (y - py)) / rad;
+                    if (d >= 1f) continue;
+                    float fall = (1f - d) * (1f - d) * strength;
+                    int idx = y * sz + x;
+                    accR[idx] += r * fall;
+                    accG[idx] += g * fall;
+                    accB[idx] += b * fall;
+                }
+            }
+        }
+
+        // Subtle colored center flash (NO giant white core blob!)
+        Splat(cx, cy, 8.5f, col.X, col.Y, col.Z, 0.45f);
+        Splat(cx, cy, 3.6f, Math.Min(1f, col.X + 0.35f), Math.Min(1f, col.Y + 0.35f), Math.Min(1f, col.Z + 0.35f), 0.72f);
+
+        for (int i = 0; i < rays; i++)
+        {
+            float ang = (MathF.PI * 2f * i / rays) + (float)(rng.NextDouble() - 0.5) * 0.14f;
+            float len = 34f + (float)rng.NextDouble() * 23f;
+            float droop = 4f + (float)rng.NextDouble() * 7f;
+            for (int s = 2; s <= 14; s++)
+            {
+                float f = s / 14f;
+                float px = cx + MathF.Cos(ang) * len * f;
+                float py = cy + MathF.Sin(ang) * len * f + droop * f * f;
+                float r = Math.Min(1f, col.X * (0.88f + 0.18f * f));
+                float g = Math.Min(1f, col.Y * (0.88f + 0.18f * f));
+                float b = Math.Min(1f, col.Z * (0.88f + 0.18f * f));
+                Splat(px, py, 1.55f - f * 0.35f, r, g, b, (0.28f + 0.62f * f));
+            }
+            float tx = cx + MathF.Cos(ang) * len;
+            float ty = cy + MathF.Sin(ang) * len + droop;
+            Splat(tx, ty, 1.85f, Math.Min(1f, col.X + 0.25f), Math.Min(1f, col.Y + 0.25f), Math.Min(1f, col.Z + 0.25f), 0.95f);
+        }
+
+        byte[] outPx = new byte[sz * sz * 4];
+        for (int i = 0; i < sz * sz; i++)
+        {
+            float r = Math.Clamp(accR[i], 0f, 1f);
+            float g = Math.Clamp(accG[i], 0f, 1f);
+            float b = Math.Clamp(accB[i], 0f, 1f);
+            float a = MathF.Max(r, MathF.Max(g, b));
+            int o = i * 4;
+            outPx[o + 0] = (byte)(b * 255f);
+            outPx[o + 1] = (byte)(g * 255f);
+            outPx[o + 2] = (byte)(r * 255f);
+            outPx[o + 3] = (byte)(a * 255f);
+        }
+        var bmp = BitmapSource.Create(sz, sz, 96, 96, PixelFormats.Pbgra32, null, outPx, sz * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    private static BitmapSource CreateOrganicFlameBitmap(Vector4 col, int seed)
+    {
+        const int sz = 64;
+        byte[] px = new byte[sz * sz * 4];
+        var rng = new Random(seed);
+        float lean = (float)(rng.NextDouble() - 0.5) * 0.22f;
+        for (int y = 0; y < sz; y++)
+        {
+            // v=0 at bottom of flame, v=1 at flame tip
+            float v = 1f - (y / (float)(sz - 1));
+            float halfW = MathF.Pow(MathF.Sin(v * MathF.PI), 0.72f) * (1f - 0.45f * v) * 0.44f;
+            float sway = MathF.Sin(v * 6.0f + seed) * 0.08f * v + lean * v;
+            for (int x = 0; x < sz; x++)
+            {
+                float u = (x / (float)(sz - 1)) - 0.5f - sway;
+                float normX = halfW > 0.01f ? MathF.Abs(u) / halfW : 2f;
+                float edge = MathF.Max(0f, 1f - normX * normX);
+                float vert = v < 0.10f ? v / 0.10f : MathF.Pow(MathF.Max(0f, 1f - MathF.Pow(v, 1.55f)), 0.75f);
+                float a = Math.Clamp(edge * vert * 1.15f, 0f, 1f);
+                float core = Math.Clamp(MathF.Pow(MathF.Max(0f, 1f - normX * 1.55f), 2f) * MathF.Max(0f, 1f - v * 1.35f), 0f, 1f);
+                float cr = Math.Clamp(col.X * 0.95f + core * 0.35f, 0f, 1f);
+                float cg = Math.Clamp(col.Y * 0.78f + core * 0.55f, 0f, 1f);
+                float cb = Math.Clamp(col.Z * 0.55f + core * 0.32f, 0f, 1f);
+                int o = (y * sz + x) * 4;
+                px[o + 0] = (byte)(cb * a * 255f);
+                px[o + 1] = (byte)(cg * a * 255f);
+                px[o + 2] = (byte)(cr * a * 255f);
+                px[o + 3] = (byte)(a * 255f);
+            }
+        }
+        var bmp = BitmapSource.Create(sz, sz, 96, 96, PixelFormats.Pbgra32, null, px, sz * 4);
+        bmp.Freeze();
+        return bmp;
     }
 
     private bool IsMeshVisible(ShowroomDrawMesh dm)
@@ -537,36 +809,83 @@ public sealed class ShowroomViewport3D
             return grpFlat;
         }
 
-        var brush = new ImageBrush(bmp)
+        // For additive meshes in WPF Viewport3D, convert black background -> pure transparent Pbgra32 & render Emissive ONLY (zero black boxes!)
+        if (dm.IsAdditive)
+        {
+            var addBmp = ConvertToAdditivePbgra32(bmp);
+            var addBrush = new ImageBrush(addBmp)
+            {
+                TileMode = TileMode.Tile,
+                ViewportUnits = BrushMappingMode.Absolute,
+                Viewport = new Rect(0, 0, 1, 1),
+                Stretch = Stretch.Fill,
+                Opacity = 0.92
+            };
+            addBrush.Freeze();
+            return new EmissiveMaterial(addBrush);
+        }
+
+        BitmapSource renderBmp = dm.IsBlended || dm.IsAlphaTested ? EnsurePremultiplied(bmp) : bmp;
+        var brush = new ImageBrush(renderBmp)
         {
             TileMode = TileMode.Tile,
             ViewportUnits = BrushMappingMode.Absolute,
             Viewport = new Rect(0, 0, 1, 1),
             Stretch = Stretch.Fill
         };
-        if (dm.IsBlended && dm.IsAdditive) brush.Opacity = 0.72;
         brush.Freeze();
 
         var grp = new MaterialGroup();
         grp.Children.Add(new DiffuseMaterial(brush));
         if (dm.EmissiveTexId != 0 && _texCache.TryGetValue(dm.EmissiveTexId, out var emBmp))
         {
-            var emBrush = new ImageBrush(emBmp)
+            var emBrush = new ImageBrush(ConvertToAdditivePbgra32(emBmp))
             {
                 TileMode = TileMode.Tile,
                 ViewportUnits = BrushMappingMode.Absolute,
                 Viewport = new Rect(0, 0, 1, 1),
                 Stretch = Stretch.Fill,
-                Opacity = 0.75
+                Opacity = 0.88
             };
             emBrush.Freeze();
             grp.Children.Add(new EmissiveMaterial(emBrush));
         }
-        else if (dm.IsAdditive)
+        else if (emisColor.R > 6 || emisColor.G > 6 || emisColor.B > 6)
         {
-            grp.Children.Add(new EmissiveMaterial(brush));
+            grp.Children.Add(new EmissiveMaterial(new SolidColorBrush(emisColor)));
         }
         return grp;
+    }
+
+    private static BitmapSource EnsurePremultiplied(BitmapSource src)
+    {
+        if (src.Format == PixelFormats.Pbgra32) return src;
+        var conv = new FormatConvertedBitmap(src, PixelFormats.Pbgra32, null, 0);
+        conv.Freeze();
+        return conv;
+    }
+
+    private static BitmapSource ConvertToAdditivePbgra32(BitmapSource src)
+    {
+        var bgraSrc = src.Format == PixelFormats.Bgra32 ? src : new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+        int w = bgraSrc.PixelWidth, h = bgraSrc.PixelHeight;
+        byte[] buf = new byte[w * h * 4];
+        bgraSrc.CopyPixels(buf, w * 4, 0);
+        for (int i = 0; i < buf.Length; i += 4)
+        {
+            float aSrc = buf[i + 3] / 255f;
+            byte b = (byte)(buf[i + 0] * aSrc);
+            byte g = (byte)(buf[i + 1] * aSrc);
+            byte r = (byte)(buf[i + 2] * aSrc);
+            byte lumA = Math.Max(r, Math.Max(g, b));
+            buf[i + 0] = b;
+            buf[i + 1] = g;
+            buf[i + 2] = r;
+            buf[i + 3] = lumA;
+        }
+        var res = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, buf, w * 4);
+        res.Freeze();
+        return res;
     }
 
     private void SetupLights()

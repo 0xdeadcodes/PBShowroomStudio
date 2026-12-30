@@ -22,6 +22,7 @@ public sealed class I3ImageInfo
     public ushort Height { get; init; }
     public uint FormatCode { get; init; }
     public ushort MipCount { get; init; }
+    public bool IsCubeMap { get; init; }
     public string InternalName { get; init; } = string.Empty;
     public int DataOffset { get; init; }
     public int TotalBytes { get; init; }
@@ -58,6 +59,7 @@ public static class I3TextureCodec
         ushort w = BitConverter.ToUInt16(bytes.Slice(6, 2));
         ushort h = BitConverter.ToUInt16(bytes.Slice(8, 2));
         uint fmt = BitConverter.ToUInt32(bytes.Slice(10, 4));
+        ushort cubeFlag = BitConverter.ToUInt16(bytes.Slice(16, 2));
         ushort mips = BitConverter.ToUInt16(bytes.Slice(24, 2));
         ushort nameLen = BitConverter.ToUInt16(bytes.Slice(26, 2));
         if (w == 0 || h == 0 || w > 8192 || h > 8192) return null;
@@ -76,6 +78,7 @@ public static class I3TextureCodec
             Height = h,
             FormatCode = fmt,
             MipCount = mips == 0 ? (ushort)1 : mips,
+            IsCubeMap = cubeFlag == 1,
             InternalName = name,
             DataOffset = dataOff,
             TotalBytes = bytes.Length
@@ -251,6 +254,149 @@ public static class I3TextureCodec
                 curPixels = DownsampleBox2x(curPixels, cw, ch, nw, nh);
                 cw = nw;
                 ch = nh;
+            }
+        }
+        return ms.ToArray();
+    }
+
+    /// <summary>
+    /// Converts an equirectangular environment image into an official Point Blank I3IB CubeMap
+    /// (256x256x6, DXT1, 4 mips, Mip-Major face layout, CubeMap flag=1 at header offset 16).
+    /// Face order matches D3D9 D3DCUBEMAP_FACES: 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z.
+    /// </summary>
+    public static byte[] EncodeEquirectangularToCubeMapI3ib(
+        string imagePath,
+        string internalName,
+        int faceSize = 256,
+        I3PixelFormat format = I3PixelFormat.Dxt1Alpha,
+        int mipCount = 4)
+    {
+        var bi = new BitmapImage();
+        bi.BeginInit();
+        bi.CacheOption = BitmapCacheOption.OnLoad;
+        bi.UriSource = new Uri(Path.GetFullPath(imagePath));
+        bi.EndInit();
+        bi.Freeze();
+
+        var converted = new FormatConvertedBitmap(bi, PixelFormats.Bgra32, null, 0);
+        int sw = converted.PixelWidth;
+        int sh = converted.PixelHeight;
+        byte[] srcBgra = new byte[sw * sh * 4];
+        converted.CopyPixels(srcBgra, sw * 4, 0);
+
+        byte[][] faces = new byte[6][];
+        for (int face = 0; face < 6; face++)
+        {
+            byte[] dst = new byte[faceSize * faceSize * 4];
+            for (int py = 0; py < faceSize; py++)
+            {
+                double v = 2.0 * (py + 0.5) / faceSize - 1.0; // -1 (top) .. +1 (bottom)
+                for (int px = 0; px < faceSize; px++)
+                {
+                    double u = 2.0 * (px + 0.5) / faceSize - 1.0; // -1 (left) .. +1 (right)
+                    double dx, dy, dz;
+                    switch (face)
+                    {
+                        case 0: dx =  1.0; dy = -v;   dz = -u;   break; // +X
+                        case 1: dx = -1.0; dy = -v;   dz =  u;   break; // -X
+                        case 2: dx =  u;   dy =  1.0; dz =  v;   break; // +Y (Sky)
+                        case 3: dx =  u;   dy = -1.0; dz = -v;   break; // -Y (Floor)
+                        case 4: dx =  u;   dy = -v;   dz =  1.0; break; // +Z
+                        default: dx = -u;  dy = -v;   dz = -1.0; break; // -Z
+                    }
+                    double len = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    dx /= len; dy /= len; dz /= len;
+
+                    double lon = Math.Atan2(dx, dz); // [-pi, pi]
+                    double lat = Math.Asin(Math.Clamp(dy, -1.0, 1.0)); // [-pi/2, pi/2]
+                    double eqU = lon / (2.0 * Math.PI) + 0.5;
+                    double eqV = 0.5 - lat / Math.PI;
+
+                    double fx = eqU * sw - 0.5;
+                    double fy = Math.Clamp(eqV * sh - 0.5, 0.0, sh - 1.0);
+                    int x0 = ((int)Math.Floor(fx) % sw + sw) % sw;
+                    int x1 = (x0 + 1) % sw;
+                    int y0 = Math.Clamp((int)Math.Floor(fy), 0, sh - 1);
+                    int y1 = Math.Clamp(y0 + 1, 0, sh - 1);
+                    double tx = fx - Math.Floor(fx);
+                    double ty = fy - Math.Floor(fy);
+
+                    int i00 = (y0 * sw + x0) * 4;
+                    int i10 = (y0 * sw + x1) * 4;
+                    int i01 = (y1 * sw + x0) * 4;
+                    int i11 = (y1 * sw + x1) * 4;
+                    int o = (py * faceSize + px) * 4;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        double top = srcBgra[i00 + c] * (1.0 - tx) + srcBgra[i10 + c] * tx;
+                        double bot = srcBgra[i01 + c] * (1.0 - tx) + srcBgra[i11 + c] * tx;
+                        dst[o + c] = (byte)Math.Clamp((int)Math.Round(top * (1.0 - ty) + bot * ty), 0, 255);
+                    }
+                    dst[o + 3] = 255;
+                }
+            }
+            faces[face] = dst;
+        }
+
+        return EncodeCubeFacesToI3ib(faces, faceSize, internalName, format, mipCount);
+    }
+
+    public static byte[] EncodeCubeFacesToI3ib(
+        byte[][] facesBgra,
+        int faceSize,
+        string internalName,
+        I3PixelFormat format = I3PixelFormat.Dxt1Alpha,
+        int mipCount = 4)
+    {
+        if (facesBgra == null || facesBgra.Length != 6)
+            throw new ArgumentException("CubeMap harus memiliki tepat 6 face BGRA32.");
+        if (faceSize <= 0 || (faceSize & (faceSize - 1)) != 0)
+            throw new ArgumentException("Dimensi face CubeMap harus power-of-two.");
+
+        int maxPossibleMips = 1;
+        for (int s = faceSize; s > 4; s >>= 1) maxPossibleMips++;
+        int actualMips = Math.Clamp(mipCount, 1, maxPossibleMips);
+
+        byte[] nameBytes = Encoding.ASCII.GetBytes(internalName ?? string.Empty);
+        byte[] hdr = new byte[HeaderSize];
+        hdr[0] = (byte)'I'; hdr[1] = (byte)'3'; hdr[2] = (byte)'I'; hdr[3] = (byte)'B';
+        BitConverter.GetBytes((ushort)5).CopyTo(hdr, 4);
+        BitConverter.GetBytes((ushort)faceSize).CopyTo(hdr, 6);
+        BitConverter.GetBytes((ushort)faceSize).CopyTo(hdr, 8);
+        BitConverter.GetBytes((uint)format).CopyTo(hdr, 10);
+        BitConverter.GetBytes((ushort)1).CopyTo(hdr, 16); // CubeMap surface flag (matches official PB *_Ref.i3i)
+        BitConverter.GetBytes((ushort)actualMips).CopyTo(hdr, 24);
+        BitConverter.GetBytes((ushort)nameBytes.Length).CopyTo(hdr, 26);
+
+        using var ms = new MemoryStream();
+        ms.Write(hdr, 0, hdr.Length);
+        ms.Write(nameBytes, 0, nameBytes.Length);
+
+        // Official PB I3IB CubeMap layout is Mip-Major: Mip0[F0..F5], Mip1[F0..F5], ...
+        byte[][] curFaces = new byte[6][];
+        for (int f = 0; f < 6; f++) curFaces[f] = facesBgra[f];
+
+        int cw = faceSize;
+        for (int m = 0; m < actualMips; m++)
+        {
+            for (int f = 0; f < 6; f++)
+            {
+                byte[] encoded = format switch
+                {
+                    I3PixelFormat.Dxt1Alpha or I3PixelFormat.Dxt1Opaque => EncodeDxt1(curFaces[f], cw, cw),
+                    I3PixelFormat.Dxt5 or I3PixelFormat.Dxt5Norm        => EncodeDxt5(curFaces[f], cw, cw),
+                    I3PixelFormat.Bgra32                                => curFaces[f],
+                    _                                                   => EncodeDxt1(curFaces[f], cw, cw)
+                };
+                ms.Write(encoded, 0, encoded.Length);
+            }
+
+            if (m + 1 < actualMips)
+            {
+                int nw = Math.Max(1, cw / 2);
+                for (int f = 0; f < 6; f++)
+                    curFaces[f] = DownsampleBox2x(curFaces[f], cw, cw, nw, nw);
+                cw = nw;
             }
         }
         return ms.ToArray();
